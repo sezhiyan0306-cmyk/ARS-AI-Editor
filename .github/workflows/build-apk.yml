@@ -20,6 +20,10 @@ jobs:
       - name: Generate Android project
         run: flutter create --platforms=android,web .
 
+      - name: Update Android SDK version
+        run: |
+          sed -i 's/compileSdk = flutter.compileSdkVersion/compileSdk = 36/' android/app/build.gradle.kts
+
       - name: Install dependencies
         run: flutter pub get
 
