@@ -1,36 +1,33 @@
 
-import 'dart:convert';
+import 'dart:io';
+
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
+import 'package:video_trimmer/video_trimmer.dart';
 
-void main() => runApp(const ArsAiEditorApp());
+void main() {
+  runApp(const ArsAiEditorApp());
+}
 
 class ArsAiEditorApp extends StatelessWidget {
   const ArsAiEditorApp({super.key});
 
   @override
-  Widget build(BuildContext context) => MaterialApp(
-        title: 'ARS AI Editor',
-        debugShowCheckedModeBanner: false,
-        theme: ThemeData(
+  Widget build(BuildContext context) {
+    return MaterialApp(
+      debugShowCheckedModeBanner: false,
+      title: 'ARS AI Editor',
+      theme: ThemeData.dark().copyWith(
+        scaffoldBackgroundColor: const Color(0xFF10111A),
+        colorScheme: ColorScheme.fromSeed(
+          seedColor: Colors.deepPurple,
           brightness: Brightness.dark,
-          scaffoldBackgroundColor: const Color(0xFF090B14),
-          colorScheme: ColorScheme.fromSeed(
-            seedColor: const Color(0xFF8B5CF6),
-            brightness: Brightness.dark,
-            surface: const Color(0xFF151827),
-          ),
-          useMaterial3: true,
-          cardTheme: CardThemeData(
-            color: const Color(0xFF151827),
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(18),
-            ),
-          ),
         ),
-        home: const EditorHome(),
-      );
+      ),
+      home: const EditorHome(),
+    );
+  }
 }
 
 class EditorHome extends StatefulWidget {
@@ -41,43 +38,97 @@ class EditorHome extends StatefulWidget {
 }
 
 class _EditorHomeState extends State<EditorHome> {
-  PlatformFile? demo;
-  PlatformFile? original;
+  String? demoPath;
+  String? originalPath;
+
+  String demoName = '';
+  String originalName = '';
 
   String outputFormat = '9:16 Shorts / Reels';
   String status = 'Upload both videos to begin.';
   bool busy = false;
 
-  // Add your n8n production webhook URL here.
   static const String webhookUrl =
       'https://YOUR-N8N-HOST/webhook/ars-video-edit';
 
-  Future<PlatformFile?> pickVideo() async {
-    final result = await FilePicker.platform.pickFiles(
-      type: FileType.video,
-      withData: true,
+  Future<void> pickVideo(bool isDemo) async {
+    try {
+      final result = await FilePicker.platform.pickFiles(
+        type: FileType.video,
+        allowMultiple: false,
+        withData: false,
+      );
+
+      if (result == null || result.files.isEmpty) return;
+
+      final file = result.files.first;
+      final path = file.path;
+
+      if (path == null || !File(path).existsSync()) {
+        setState(() => status = 'Could not access selected video.');
+        return;
+      }
+
+      setState(() {
+        if (isDemo) {
+          demoPath = path;
+          demoName = file.name;
+        } else {
+          originalPath = path;
+          originalName = file.name;
+        }
+        status = 'Video selected. You can trim it now.';
+      });
+    } catch (e) {
+      setState(() => status = 'Video selection failed: $e');
+    }
+  }
+
+  Future<void> trimVideo(bool isDemo) async {
+    final path = isDemo ? demoPath : originalPath;
+
+    if (path == null) {
+      setState(() => status = 'First select a video.');
+      return;
+    }
+
+    final trimmedPath = await Navigator.push<String>(
+      context,
+      MaterialPageRoute(
+        builder: (_) => TrimScreen(videoPath: path),
+      ),
     );
 
-    if (result == null || result.files.isEmpty) return null;
+    if (!mounted || trimmedPath == null) return;
 
-    return result.files.first;
+    setState(() {
+      if (isDemo) {
+        demoPath = trimmedPath;
+        demoName = 'Trimmed Demo Video';
+      } else {
+        originalPath = trimmedPath;
+        originalName = 'Trimmed Original Video';
+      }
+      status = 'Trim completed successfully.';
+    });
   }
 
   Future<void> submitJob() async {
-    if (demo?.bytes == null || original?.bytes == null) {
-      setState(() => status = 'Please select both video files.');
+    if (demoPath == null || originalPath == null) {
+      setState(() => status = 'Please select both videos.');
       return;
     }
 
     if (webhookUrl.contains('YOUR-N8N-HOST')) {
-      setState(() => status =
-          'Setup required: add your n8n webhook URL in lib/main.dart.');
+      setState(() {
+        status = 'n8n webhook URL is not connected yet.';
+      });
       return;
     }
 
     setState(() {
       busy = true;
-      status = 'Uploading videos to your workflow...';
+      status = 'Uploading videos...';
     });
 
     try {
@@ -89,107 +140,92 @@ class _EditorHomeState extends State<EditorHome> {
       request.fields['output_format'] = outputFormat;
 
       request.files.add(
-        http.MultipartFile.fromBytes(
+        await http.MultipartFile.fromPath(
           'demo_video',
-          demo!.bytes!,
-          filename: demo!.name,
+          demoPath!,
         ),
       );
 
       request.files.add(
-        http.MultipartFile.fromBytes(
+        await http.MultipartFile.fromPath(
           'original_video',
-          original!.bytes!,
-          filename: original!.name,
+          originalPath!,
         ),
       );
 
-      final streamed = await request.send().timeout(
-        const Duration(minutes: 5),
-      );
+      final response = await request.send();
 
-      final body = await streamed.stream.bytesToString();
+      if (!mounted) return;
 
-      if (streamed.statusCode >= 200 &&
-          streamed.statusCode < 300) {
+      if (response.statusCode >= 200 &&
+          response.statusCode < 300) {
         setState(() {
-          status = 'Request received. Workflow response: $body';
+          status = 'Videos sent successfully to n8n.';
         });
       } else {
         setState(() {
-          status =
-              'Workflow error (${streamed.statusCode}): $body';
+          status = 'Upload failed: ${response.statusCode}';
         });
       }
     } catch (e) {
-      setState(() {
-        status = 'Could not reach n8n: $e';
-      });
+      if (!mounted) return;
+      setState(() => status = 'Error: $e');
     } finally {
-      setState(() => busy = false);
+      if (mounted) {
+        setState(() => busy = false);
+      }
     }
   }
 
-  Widget uploadCard(
-    String title,
-    PlatformFile? file,
-    VoidCallback onTap,
-  ) {
+  Widget videoCard({
+    required String title,
+    required String? path,
+    required String name,
+    required bool isDemo,
+  }) {
     return Card(
-      child: InkWell(
-        borderRadius: BorderRadius.circular(18),
-        onTap: onTap,
-        child: Padding(
-          padding: const EdgeInsets.all(18),
-          child: Row(
-            children: [
-              Container(
-                width: 48,
-                height: 48,
-                decoration: BoxDecoration(
-                  color: const Color(0xFF8B5CF6)
-                      .withValues(alpha: .16),
-                  borderRadius: BorderRadius.circular(14),
-                ),
-                child: const Icon(
-                  Icons.video_library_outlined,
-                  color: Color(0xFFA78BFA),
-                ),
+      color: const Color(0xFF202132),
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              title,
+              style: const TextStyle(
+                fontSize: 18,
+                fontWeight: FontWeight.bold,
               ),
-              const SizedBox(width: 14),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      title,
-                      style: const TextStyle(
-                        fontWeight: FontWeight.w700,
-                      ),
-                    ),
-                    const SizedBox(height: 5),
-                    Text(
-                      file?.name ?? 'Tap to choose a video',
-                      style: TextStyle(
-                        color: Colors.white.withValues(alpha: .62),
-                        fontSize: 12,
-                      ),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                  ],
+            ),
+            const SizedBox(height: 10),
+            Text(
+              path == null ? 'No video selected' : name,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+            ),
+            const SizedBox(height: 14),
+            Row(
+              children: [
+                Expanded(
+                  child: OutlinedButton.icon(
+                    onPressed: busy ? null : () => pickVideo(isDemo),
+                    icon: const Icon(Icons.video_library),
+                    label: const Text('Choose'),
+                  ),
                 ),
-              ),
-              Icon(
-                file == null
-                    ? Icons.add_circle_outline
-                    : Icons.check_circle,
-                color: file == null
-                    ? Colors.white54
-                    : Colors.greenAccent,
-              ),
-            ],
-          ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: ElevatedButton.icon(
+                    onPressed: path == null || busy
+                        ? null
+                        : () => trimVideo(isDemo),
+                    icon: const Icon(Icons.content_cut),
+                    label: const Text('Trim'),
+                  ),
+                ),
+              ],
+            ),
+          ],
         ),
       ),
     );
@@ -199,208 +235,311 @@ class _EditorHomeState extends State<EditorHome> {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
-        title: const Row(
-          children: [
-            Icon(
-              Icons.auto_awesome,
-              color: Color(0xFFA78BFA),
-            ),
-            SizedBox(width: 10),
-            Text(
-              'ARS AI Editor',
-              style: TextStyle(fontWeight: FontWeight.w800),
-            ),
-          ],
+        title: const Text(
+          'ARS AI Editor',
+          style: TextStyle(fontWeight: FontWeight.bold),
         ),
-        actions: const [
-          Padding(
-            padding: EdgeInsets.only(right: 16),
-            child: Center(
+        centerTitle: true,
+      ),
+      body: SingleChildScrollView(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            const Icon(
+              Icons.movie_creation,
+              size: 65,
+              color: Colors.deepPurpleAccent,
+            ),
+            const SizedBox(height: 8),
+            const Center(
               child: Text(
-                'PERSONAL',
+                'Create Your Video',
                 style: TextStyle(
-                  fontSize: 10,
-                  letterSpacing: 1.4,
-                  color: Color(0xFFA78BFA),
+                  fontSize: 23,
+                  fontWeight: FontWeight.bold,
                 ),
               ),
             ),
-          ),
-        ],
-      ),
-      body: Center(
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 680),
-          child: ListView(
-            padding: const EdgeInsets.all(20),
-            children: [
-              Container(
-                padding: const EdgeInsets.all(22),
-                decoration: BoxDecoration(
-                  gradient: const LinearGradient(
-                    colors: [
-                      Color(0xFF30205B),
-                      Color(0xFF171B32),
-                    ],
-                    begin: Alignment.topLeft,
-                    end: Alignment.bottomRight,
-                  ),
-                  borderRadius: BorderRadius.circular(22),
-                  border: Border.all(
-                    color: const Color(0xFF514080),
-                  ),
+            const SizedBox(height: 22),
+
+            videoCard(
+              title: '1. Demo / Reference Video',
+              path: demoPath,
+              name: demoName,
+              isDemo: true,
+            ),
+
+            const SizedBox(height: 12),
+
+            videoCard(
+              title: '2. Original Video',
+              path: originalPath,
+              name: originalName,
+              isDemo: false,
+            ),
+
+            const SizedBox(height: 22),
+
+            const Text(
+              'Output Format',
+              style: TextStyle(fontWeight: FontWeight.bold),
+            ),
+            const SizedBox(height: 8),
+
+            DropdownButtonFormField<String>(
+              value: outputFormat,
+              decoration: const InputDecoration(
+                border: OutlineInputBorder(),
+              ),
+              items: const [
+                DropdownMenuItem(
+                  value: '9:16 Shorts / Reels',
+                  child: Text('9:16 Shorts / Reels'),
                 ),
-                child: const Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
+                DropdownMenuItem(
+                  value: '16:9 YouTube',
+                  child: Text('16:9 YouTube'),
+                ),
+                DropdownMenuItem(
+                  value: '1:1 Square',
+                  child: Text('1:1 Square'),
+                ),
+              ],
+              onChanged: busy
+                  ? null
+                  : (value) {
+                      if (value != null) {
+                        setState(() => outputFormat = value);
+                      }
+                    },
+            ),
+
+            const SizedBox(height: 22),
+
+            ElevatedButton.icon(
+              onPressed: busy ? null : submitJob,
+              icon: const Icon(Icons.auto_awesome),
+              label: const Padding(
+                padding: EdgeInsets.all(14),
+                child: Text(
+                  'START AI EDITING',
+                  style: TextStyle(fontWeight: FontWeight.bold),
+                ),
+              ),
+            ),
+
+            const SizedBox(height: 18),
+
+            const Text(
+              'Workflow Status',
+              style: TextStyle(fontWeight: FontWeight.bold),
+            ),
+            const SizedBox(height: 8),
+
+            Card(
+              color: const Color(0xFF202132),
+              child: Padding(
+                padding: const EdgeInsets.all(14),
+                child: Column(
                   children: [
-                    Text(
-                      'EDIT LIKE YOUR REFERENCE',
-                      style: TextStyle(
-                        color: Color(0xFFD8CCFF),
-                        fontSize: 11,
-                        letterSpacing: 1.5,
-                      ),
-                    ),
-                    SizedBox(height: 10),
-                    Text(
-                      'Your video.\nYour style. AI powered.',
-                      style: TextStyle(
-                        fontSize: 27,
-                        fontWeight: FontWeight.w800,
-                        height: 1.15,
-                      ),
-                    ),
-                    SizedBox(height: 8),
-                    Text(
-                      'Upload a demo and your footage. '
-                      'Let your workflow analyse the style.',
-                      style: TextStyle(
-                        color: Colors.white70,
-                        height: 1.4,
-                      ),
-                    ),
+                    if (busy)
+                      const LinearProgressIndicator(),
+                    Text(status),
                   ],
                 ),
               ),
-              const SizedBox(height: 24),
-              const Text(
-                '01  SELECT VIDEOS',
-                style: TextStyle(
-                  fontWeight: FontWeight.w800,
-                  letterSpacing: 1.1,
-                ),
-              ),
-              const SizedBox(height: 8),
-              uploadCard(
-                'Demo / Reference Video',
-                demo,
-                () async {
-                  final f = await pickVideo();
-                  if (f != null) setState(() => demo = f);
-                },
-              ),
-              uploadCard(
-                'Original Video',
-                original,
-                () async {
-                  final f = await pickVideo();
-                  if (f != null) setState(() => original = f);
-                },
-              ),
-              const SizedBox(height: 22),
-              const Text(
-                '02  OUTPUT FORMAT',
-                style: TextStyle(
-                  fontWeight: FontWeight.w800,
-                  letterSpacing: 1.1,
-                ),
-              ),
-              const SizedBox(height: 8),
-              DropdownButtonFormField<String>(
-                value: outputFormat,
-                decoration: const InputDecoration(
-                  filled: true,
-                  border: OutlineInputBorder(),
-                  prefixIcon: Icon(Icons.aspect_ratio),
-                ),
-                items: const [
-                  DropdownMenuItem(
-                    value: '9:16 Shorts / Reels',
-                    child: Text('9:16  Shorts / Reels'),
-                  ),
-                  DropdownMenuItem(
-                    value: '16:9 YouTube',
-                    child: Text('16:9  YouTube'),
-                  ),
-                  DropdownMenuItem(
-                    value: '1:1 Square',
-                    child: Text('1:1  Square'),
-                  ),
-                ],
-                onChanged: (v) =>
-                    setState(() => outputFormat = v ?? outputFormat),
-              ),
-              const SizedBox(height: 22),
-              FilledButton.icon(
-                onPressed: busy ? null : submitJob,
-                icon: busy
-                    ? const SizedBox(
-                        width: 18,
-                        height: 18,
-                        child: CircularProgressIndicator(
-                          strokeWidth: 2,
-                        ),
-                      )
-                    : const Icon(Icons.auto_awesome),
-                label: Text(
-                  busy ? 'Submitting...' : 'START AI EDITING',
-                ),
-                style: FilledButton.styleFrom(
-                  minimumSize: const Size.fromHeight(54),
-                  backgroundColor: const Color(0xFF7C3AED),
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(15),
-                  ),
-                ),
-              ),
-              const SizedBox(height: 16),
-              Card(
-                child: Padding(
-                  padding: const EdgeInsets.all(16),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      const Text(
-                        'WORKFLOW STATUS',
-                        style: TextStyle(
-                          color: Color(0xFFA78BFA),
-                          fontWeight: FontWeight.w800,
-                          fontSize: 11,
-                        ),
-                      ),
-                      const SizedBox(height: 8),
-                      Text(
-                        status,
-                        style: const TextStyle(height: 1.4),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-              const SizedBox(height: 18),
-              const Text(
-                'Next: AI style analysis → edit plan → '
-                'video rendering → preview & export',
-                textAlign: TextAlign.center,
-                style: TextStyle(
-                  color: Colors.white54,
-                  fontSize: 12,
-                ),
-              ),
-            ],
-          ),
+            ),
+          ],
         ),
       ),
+    );
+  }
+}
+
+class TrimScreen extends StatefulWidget {
+  final String videoPath;
+
+  const TrimScreen({
+    super.key,
+    required this.videoPath,
+  });
+
+  @override
+  State<TrimScreen> createState() => _TrimScreenState();
+}
+
+class _TrimScreenState extends State<TrimScreen> {
+  final Trimmer trimmer = Trimmer();
+
+  double startValue = 0;
+  double endValue = 0;
+
+  bool loading = true;
+  bool saving = false;
+  bool playing = false;
+
+  @override
+  void initState() {
+    super.initState();
+    loadVideo();
+  }
+
+  Future<void> loadVideo() async {
+    try {
+      await trimmer.loadVideo(videoPath: widget.videoPath);
+
+      final duration = trimmer.videoPlayerController?.value.duration;
+
+      if (duration != null) {
+        endValue = duration.inMilliseconds.toDouble();
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Video loading failed: $e')),
+        );
+      }
+    } finally {
+      if (mounted) {
+        setState(() => loading = false);
+      }
+    }
+  }
+
+  Future<void> togglePlayback() async {
+    final result = await trimmer.videoPlaybackControl(
+      startValue: startValue,
+      endValue: endValue,
+    );
+
+    if (mounted) {
+      setState(() => playing = result);
+    }
+  }
+
+  Future<void> saveTrim() async {
+    if (endValue <= startValue) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Select a valid video section.'),
+        ),
+      );
+      return;
+    }
+
+    setState(() => saving = true);
+
+    try {
+      await trimmer.saveTrimmedVideo(
+        startValue: startValue,
+        endValue: endValue,
+        storageDir: StorageDir.applicationDocumentsDirectory,
+        onSave: (outputPath) {
+          if (!mounted) return;
+
+          setState(() => saving = false);
+
+          if (outputPath != null) {
+            Navigator.pop(context, outputPath);
+          } else {
+            ScaffoldMessenger.of(context).showSnackBar(
+              const SnackBar(
+                content: Text('Could not save trimmed video.'),
+              ),
+            );
+          }
+        },
+      );
+    } catch (e) {
+      if (mounted) {
+        setState(() => saving = false);
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Trim failed: $e')),
+        );
+      }
+    }
+  }
+
+  @override
+  void dispose() {
+    trimmer.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text('Trim Video'),
+        actions: [
+          IconButton(
+            onPressed: loading || saving ? null : saveTrim,
+            icon: const Icon(Icons.save),
+            tooltip: 'Save Trimmed Video',
+          ),
+        ],
+      ),
+      body: loading
+          ? const Center(child: CircularProgressIndicator())
+          : Column(
+              children: [
+                if (saving)
+                  const LinearProgressIndicator(),
+
+                Expanded(
+                  child: VideoViewer(trimmer: trimmer),
+                ),
+
+                IconButton(
+                  onPressed: togglePlayback,
+                  iconSize: 42,
+                  icon: Icon(
+                    playing ? Icons.pause_circle : Icons.play_circle,
+                  ),
+                ),
+
+                const Padding(
+                  padding: EdgeInsets.all(12),
+                  child: Text(
+                    'Drag the handles to select the video section.',
+                    textAlign: TextAlign.center,
+                  ),
+                ),
+
+                Padding(
+                  padding: const EdgeInsets.all(12),
+                  child: TrimViewer(
+                    trimmer: trimmer,
+                    viewerHeight: 60,
+                    viewerWidth: MediaQuery.of(context).size.width,
+                    onChangeStart: (value) {
+                      startValue = value;
+                    },
+                    onChangeEnd: (value) {
+                      endValue = value;
+                    },
+                    onChangePlaybackState: (value) {
+                      if (mounted) {
+                        setState(() => playing = value);
+                      }
+                    },
+                  ),
+                ),
+
+                Padding(
+                  padding: const EdgeInsets.all(16),
+                  child: SizedBox(
+                    width: double.infinity,
+                    child: ElevatedButton.icon(
+                      onPressed: saving ? null : saveTrim,
+                      icon: const Icon(Icons.save),
+                      label: const Text('SAVE TRIMMED VIDEO'),
+                    ),
+                  ),
+                ),
+              ],
+            ),
     );
   }
 }
