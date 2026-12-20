@@ -1,3 +1,4 @@
+
 name: Build ARS AI Editor APK
 
 on:
@@ -15,6 +16,9 @@ jobs:
         uses: subosito/flutter-action@v2
         with:
           channel: stable
+
+      - name: Generate Android project
+        run: flutter create --platforms=android,web .
 
       - name: Install dependencies
         run: flutter pub get
