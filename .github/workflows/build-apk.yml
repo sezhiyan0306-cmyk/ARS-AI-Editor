@@ -27,6 +27,17 @@ jobs:
       - name: Install dependencies
         run: flutter pub get
 
+      - name: Fix File Picker Android SDK
+        run: |
+          find "$HOME/.pub-cache/hosted/pub.dev" \
+            -type f \
+            -path '*/file_picker-*/android/build.gradle' \
+            -exec sed -i -E \
+            's/compileSdkVersion[[:space:]]+[0-9]+/compileSdkVersion 36/g; s/compileSdk[[:space:]]*=[[:space:]]*[0-9]+/compileSdk = 36/g' {} +
+
+          echo "Checking File Picker SDK:"
+          grep -n "compileSdk" "$HOME"/.pub-cache/hosted/pub.dev/file_picker-*/android/build.gradle
+
       - name: Build APK
         run: flutter build apk --release
 
